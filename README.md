@@ -38,6 +38,10 @@ npm test
 
 `npm run dev` starts the Vite development server. `npm run build` type-checks and builds the static app, and `npm test` runs the Vitest suite.
 
+## Creating a release
+
+Run `npm run release` and choose **major**, **minor**, or **patch** when prompted. You can also choose directly with `npm run release -- patch` (or `minor` or `major`). The command updates `package.json` and `package-lock.json`, creates a version-bump commit and matching `vX.Y.Z` Git tag, then pushes that tag to `origin`. Start with a clean working tree.
+
 ## GitHub Pages demo
 
 After the first successful deployment, the demo will be available at [https://archcodex29.github.io/SpecDriven-MusicPlayer/](https://archcodex29.github.io/SpecDriven-MusicPlayer/). It serves only the browser client; it does not provide a music library or Subsonic server. To use it, enter your own reachable Subsonic-compatible server over HTTPS. That server must allow browser requests from the Pages origin `https://archcodex29.github.io` through its CORS configuration, and must have a valid HTTPS certificate.

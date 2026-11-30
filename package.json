@@ -8,6 +8,7 @@
     "build": "tsc --noEmit && vite build",
     "build:extension": "tsc --noEmit && vite build --outDir dist-extension --base ./ && node scripts/package-extension.mjs",
     "preview": "vite preview",
+    "release": "node scripts/release.mjs",
     "test": "vitest run",
     "check:static": "node scripts/check-static-output.mjs"
   },
