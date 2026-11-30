@@ -15,12 +15,15 @@ import {
   createPlaybackQueue,
   nextTrack,
   previousTrack,
+  setRepeatMode,
+  setShuffleMode,
   setPlaybackStatus,
   setPlaybackVolume,
   type PlaybackState
 } from './playback-state';
 import { renderAlbumArtwork as renderAlbumArtworkMarkup } from './library-ui';
-import { loadServerUrl, normalizeServerUrl, saveServerUrl } from './storage';
+import { renderModeControl, renderVisualizerCanvas as renderVisualizerCanvasMarkup, type VisualizerMode } from './player-ui';
+import { loadServerUrl, loadVolume, normalizeServerUrl, saveServerUrl, saveVolume } from './storage';
 import { ensureServerPermission } from './extension';
 import {
   SubsonicClient,
@@ -48,6 +51,13 @@ let playerExpanded = false;
 const audio = new Audio();
 audio.preload = 'none';
 audio.crossOrigin = 'anonymous';
+let visualizerMode: VisualizerMode = 'off';
+let visualizerOverlayOpen = false;
+let visualizerContext: AudioContext | undefined;
+let visualizerSource: MediaElementAudioSourceNode | undefined;
+let visualizerAnalyser: AnalyserNode | undefined;
+let visualizerFrame: number | undefined;
+let visualizerAvailable = false;
 
 function escapeHtml(value: string): string {
   return value.replace(/[&<>"']/g, (character) => {
@@ -62,6 +72,115 @@ function escapeHtml(value: string): string {
   });
 }
 
+function stopVisualizerFrames(): void {
+  if (visualizerFrame !== undefined) {
+    cancelAnimationFrame(visualizerFrame);
+    visualizerFrame = undefined;
+  }
+}
+
+function setupVisualizer(): void {
+  if (visualizerAvailable) {
+    return;
+  }
+  try {
+    if (!visualizerContext) {
+      visualizerContext = new AudioContext();
+      visualizerSource = visualizerContext.createMediaElementSource(audio);
+      visualizerAnalyser = visualizerContext.createAnalyser();
+      visualizerAnalyser.fftSize = 256;
+      visualizerSource.connect(visualizerAnalyser);
+      visualizerAnalyser.connect(visualizerContext.destination);
+    }
+    visualizerAvailable = true;
+  } catch {
+    visualizerAvailable = false;
+  }
+}
+
+function drawVisualizer(): void {
+  if (
+    visualizerMode === 'off' ||
+    (playerExpanded && !visualizerOverlayOpen) ||
+    !visualizerAvailable ||
+    !visualizerAnalyser ||
+    !playback ||
+    playback.queue.status !== 'playing'
+  ) {
+    stopVisualizerFrames();
+    return;
+  }
+
+  const canvas = document.querySelector<HTMLCanvasElement>(
+    playerExpanded ? '.expanded-visualizer' : '.mini-visualizer'
+  );
+  if (!canvas) {
+    visualizerFrame = requestAnimationFrame(drawVisualizer);
+    return;
+  }
+  const context = canvas.getContext('2d');
+  if (!context) {
+    stopVisualizerFrames();
+    return;
+  }
+  const width = canvas.clientWidth;
+  const height = canvas.clientHeight;
+  if (canvas.width !== width || canvas.height !== height) {
+    canvas.width = width;
+    canvas.height = height;
+  }
+  context.clearRect(0, 0, width, height);
+  context.strokeStyle = '#93c5fd';
+  context.fillStyle = '#93c5fd';
+
+  if (visualizerMode === 'wave') {
+    const samples = new Uint8Array(visualizerAnalyser.frequencyBinCount);
+    visualizerAnalyser.getByteTimeDomainData(samples);
+    context.beginPath();
+    for (let index = 0; index < samples.length; index += 1) {
+      const x = (index / (samples.length - 1)) * width;
+      const y = (samples[index] / 255) * height;
+      if (index === 0) {
+        context.moveTo(x, y);
+      } else {
+        context.lineTo(x, y);
+      }
+    }
+    context.stroke();
+  } else {
+    const samples = new Uint8Array(visualizerAnalyser.frequencyBinCount);
+    visualizerAnalyser.getByteFrequencyData(samples);
+    const barCount = Math.min(32, samples.length);
+    const barWidth = width / barCount;
+    for (let index = 0; index < barCount; index += 1) {
+      const value = samples[index] / 255;
+      const barHeight = value * height;
+      context.fillRect(index * barWidth, height - barHeight, Math.max(1, barWidth - 2), barHeight);
+    }
+  }
+  visualizerFrame = requestAnimationFrame(drawVisualizer);
+}
+
+function syncVisualizer(): void {
+  if (visualizerMode === 'off' || !playback || (playerExpanded && !visualizerOverlayOpen)) {
+    stopVisualizerFrames();
+    return;
+  }
+  setupVisualizer();
+  if (!visualizerAvailable) {
+    stopVisualizerFrames();
+    document.querySelectorAll<HTMLCanvasElement>('[data-visualizer]').forEach((canvas) => {
+      canvas.hidden = true;
+    });
+    return;
+  }
+  if (visualizerContext?.state === 'suspended') {
+    void visualizerContext.resume();
+  }
+  stopVisualizerFrames();
+  visualizerFrame = requestAnimationFrame(drawVisualizer);
+}
+
 function render(): void {
   if (!app) {
     return;
@@ -69,7 +188,8 @@ function render(): void {
 
   if (playback && playerExpanded) {
     document.body.classList.remove('has-mini-player');
-    app.innerHTML = renderExpandedPlayer();
+    app.innerHTML = `${renderExpandedPlayer()}${renderExpandedVisualizer()}`;
+    syncVisualizer();
     return;
   }
 
@@ -163,7 +283,34 @@ function setAppMarkup(markup: string): void {
   if (app) {
     document.body.classList.toggle('has-mini-player', Boolean(playback));
     app.innerHTML = `${markup}${playback ? renderMiniPlayer() : ''}`;
+    syncVisualizer();
   }
+}
+
+function renderPlaybackState(): void {
+  if (!playback || playerExpanded || !app) {
+    render();
+    return;
+  }
+
+  const miniPlayer = app.querySelector<HTMLElement>('.mini-player');
+  if (!miniPlayer) {
+    render();
+    return;
+  }
+
+  const focusedAction =
+    document.activeElement instanceof HTMLElement && miniPlayer.contains(document.activeElement)
+      ? document.activeElement.dataset.action
+      : undefined;
+  miniPlayer.outerHTML = renderMiniPlayer();
+  if (focusedAction) {
+    const focusedButton = Array.from(
+      app.querySelectorAll<HTMLButtonElement>('.mini-player [data-action]')
+    ).find((button) => button.dataset.action === focusedAction);
+    focusedButton?.focus();
+  }
+  syncVisualizer();
 }
 
 function renderHomeScreen(home: HomeScreen): void {
@@ -242,20 +389,49 @@ function renderMiniPlayer(): string {
   }
   const playLabel = queue.status === 'playing' ? 'Pause' : queue.status === 'loading' ? 'Loading' : 'Play';
   const playAction = queue.status === 'error' ? 'retry-playback' : 'play-toggle';
+  const orderPosition = queue.playbackOrder.indexOf(queue.currentIndex);
+  const previousDisabled = orderPosition === 0 && !queue.repeat;
+  const nextDisabled = orderPosition + 1 >= queue.playbackOrder.length && !queue.repeat;
   return `
     <aside class="mini-player" aria-label="Mini player">
       <div class="mini-player-track">
         <strong>${escapeHtml(currentTrack.title)}</strong>
         <span>${escapeHtml(currentTrack.artist ?? playback.collectionTitle)}</span>
       </div>
+      ${renderVisualizerCanvas('mini')}
       <div class="mini-player-controls" aria-label="Playback controls">
-        <button type="button" data-action="previous-track" aria-label="Previous track" ${queue.currentIndex === 0 ? 'disabled' : ''}>Previous</button>
+        <button type="button" data-action="previous-track" aria-label="Previous track" ${previousDisabled ? 'disabled' : ''}>Previous</button>
         <button type="button" data-action="${playAction}" ${queue.status === 'loading' ? 'disabled' : ''}>${queue.status === 'error' ? 'Retry' : playLabel}</button>
-        <button type="button" data-action="next-track" aria-label="Next track" ${queue.currentIndex + 1 >= queue.tracks.length ? 'disabled' : ''}>Next</button>
+        <button type="button" data-action="next-track" aria-label="Next track" ${nextDisabled ? 'disabled' : ''}>Next</button>
+        ${renderModeControl('Repeat', queue.repeat)}
+        ${renderModeControl('Shuffle', queue.shuffle)}
         <button type="button" data-action="expand-player">Expand</button>
         <button class="secondary-button" type="button" data-action="stop-playback">Stop</button>
       </div>
     </aside>
+  `;
+}
+
+function renderVisualizerOptions(): string {
+  return ['off', 'wave', 'bars'].map((mode) =>
+    `<option value="${mode}" ${visualizerMode === mode ? 'selected' : ''}>${mode === 'off' ? 'Off' : mode === 'wave' ? 'Wave' : 'Bars'}</option>`
+  ).join('');
+}
+
+function renderVisualizerCanvas(layout: 'expanded' | 'mini'): string {
+  return renderVisualizerCanvasMarkup(layout, visualizerMode);
+}
+
+function renderExpandedVisualizer(): string {
+  if (visualizerMode === 'off' || !visualizerOverlayOpen || !visualizerAvailable) {
+    return '';
+  }
+  const effect = visualizerMode === 'wave' ? 'Wave' : 'Bars';
+  return `
+    <div class="visualizer-overlay" role="region" aria-label="${effect} audio visualization">
+      <canvas class="visualizer-canvas expanded-visualizer" data-visualizer="expanded" aria-label="${effect} audio visualization"></canvas>
+      <button class="visualizer-close" type="button" data-action="close-visualizer" aria-label="Close visualizer">×</button>
+    </div>
   `;
 }
 
@@ -281,6 +457,10 @@ function renderExpandedPlayer(): string {
       : queue.status === 'error'
         ? `<button type="button" data-action="retry-playback">Retry</button>`
         : `<button type="button" data-action="play-toggle">${queue.status === 'playing' ? 'Pause' : 'Play'}</button>`;
+  const orderPosition = queue.playbackOrder.indexOf(queue.currentIndex);
+  const previousDisabled = orderPosition === 0 && !queue.repeat;
+  const nextDisabled = orderPosition + 1 >= queue.playbackOrder.length && !queue.repeat;
+  const queuedTracks = queue.playbackOrder.map((trackIndex) => queue.tracks[trackIndex]).filter((track): track is Track => Boolean(track));
 
   return `
     <section class="app-shell player-shell expanded-player" aria-labelledby="app-title">
@@ -292,20 +472,30 @@ function renderExpandedPlayer(): string {
           <p class="playback-status ${queue.status === 'error' ? 'error' : ''}" role="${queue.status === 'error' ? 'alert' : 'status'}">${queue.status === 'error' ? escapeHtml(queue.error ?? 'The track could not be played.') : statusText[queue.status]}</p>
           <h2>Queue</h2>
           <ol class="queue-list">
-            ${queue.tracks.map((track, index) => `<li ${index === queue.currentIndex ? 'aria-current="true"' : ''}><span>${escapeHtml(track.title)}</span>${track.artist ? `<small>${escapeHtml(track.artist)}</small>` : ''}</li>`).join('')}
+            ${queuedTracks.map((track) => `<li ${track.id === currentTrack.id ? 'aria-current="true"' : ''}><span>${escapeHtml(track.title)}</span>${track.artist ? `<small>${escapeHtml(track.artist)}</small>` : ''}</li>`).join('')}
           </ol>
         </div>
         <div class="player-control-area">
           <div class="transport-controls" aria-label="Playback controls">
-            <button type="button" data-action="previous-track" aria-label="Previous track" ${queue.currentIndex === 0 ? 'disabled' : ''}>Previous</button>
+            <button type="button" data-action="previous-track" aria-label="Previous track" ${previousDisabled ? 'disabled' : ''}>Previous</button>
             ${controls}
-            <button type="button" data-action="next-track" aria-label="Next track" ${queue.currentIndex + 1 >= queue.tracks.length ? 'disabled' : ''}>Next</button>
+            <button type="button" data-action="next-track" aria-label="Next track" ${nextDisabled ? 'disabled' : ''}>Next</button>
             <button class="secondary-button" type="button" data-action="stop-playback">Stop</button>
             <button class="secondary-button" type="button" data-action="minimize-player">Minimize</button>
+            <button type="button" data-action="toggle-repeat" aria-label="Repeat" aria-pressed="${queue.repeat}" ${queue.repeat ? 'class="selected-control"' : ''}>Repeat ${queue.repeat ? 'On' : 'Off'}</button>
+            <button type="button" data-action="toggle-shuffle" aria-label="Shuffle" aria-pressed="${queue.shuffle}" ${queue.shuffle ? 'class="selected-control"' : ''}>Shuffle ${queue.shuffle ? 'On' : 'Off'}</button>
           </div>
           <label class="volume-control" for="volume">Volume
             <input id="volume" data-action="volume" type="range" min="0" max="1" step="0.01" value="${queue.volume}" />
           </label>
+          <div class="visualizer-settings">
+            <label class="visualizer-control" for="expanded-visualizer">Visualizer style
+              <select id="expanded-visualizer" data-action="visualizer">
+                ${renderVisualizerOptions()}
+              </select>
+            </label>
+            <button class="secondary-button visualizer-overlay-toggle" type="button" data-action="toggle-visualizer-overlay" aria-pressed="${visualizerOverlayOpen}" ${visualizerMode === 'off' || !visualizerAvailable ? 'disabled' : ''}>${visualizerOverlayOpen ? 'Hide overlay' : 'Show overlay'}</button>
+          </div>
         </div>
       </div>
     </section>
@@ -460,7 +650,7 @@ async function loadCollection(
 }
 
 function beginPlayback(returnTo: BrowseScreen, title: string, tracks: Track[]): void {
-  const queue = createPlaybackQueue(tracks);
+  const queue = createPlaybackQueue(tracks, loadVolume());
   if (!queue) {
     screen = { ...returnTo, notice: 'This collection has no playable tracks.' };
     render();
@@ -482,7 +672,7 @@ function updatePlayback(
     return;
   }
   playback = { ...playback, queue: update(playback.queue) };
-  render();
+  renderPlaybackState();
 }
 
 async function loadCurrentTrack(): Promise<void> {
@@ -503,7 +693,7 @@ async function loadCurrentTrack(): Promise<void> {
   const attemptId = ++playbackAttemptId;
   const queue = setPlaybackStatus(currentPlayback.queue, 'loading');
   playback = { ...currentPlayback, queue };
-  render();
+  renderPlaybackState();
   audio.pause();
   audio.src = client.createStreamUrl(track.id);
   audio.volume = queue.volume;
@@ -563,7 +753,7 @@ function pausePlayback(): void {
   playbackAttemptId += 1;
   playback = { ...playback, queue: setPlaybackStatus(playback.queue, 'paused') };
   audio.pause();
-  render();
+  renderPlaybackState();
 }
 
 function reportPlaybackFailure(message: string): void {
@@ -572,7 +762,7 @@ function reportPlaybackFailure(message: string): void {
   }
   playbackAttemptId += 1;
   playback = { ...playback, queue: setPlaybackStatus(playback.queue, 'error', message) };
-  render();
+  renderPlaybackState();
 }
 
 function navigatePlayback(direction: 'next' | 'previous'): void {
@@ -591,20 +781,29 @@ function stopPlayback(): void {
   if (!playback) {
     return;
   }
+  const hadMiniPlayer = !playerExpanded && Boolean(app?.querySelector('.mini-player'));
   playbackAttemptId += 1;
+  stopVisualizerFrames();
   audio.pause();
   audio.removeAttribute('src');
   audio.load();
   preparedTrackId = undefined;
   playback = undefined;
   playerExpanded = false;
-  render();
+  if (hadMiniPlayer && app) {
+    app.querySelector('.mini-player')?.remove();
+    document.body.classList.remove('has-mini-player');
+    syncVisualizer();
+  } else {
+    render();
+  }
 }
 
 function signOut(serverUrl: string): void {
   playbackAttemptId += 1;
   libraryRequestId += 1;
   collectionRequestId += 1;
+  stopVisualizerFrames();
   audio.pause();
   audio.removeAttribute('src');
   audio.load();
@@ -635,9 +834,10 @@ audio.addEventListener('ended', () => {
   const oldIndex = playback.queue.currentIndex;
   const queue = advanceAfterTrackEnd(playback.queue);
   playback = { ...playback, queue };
-  render();
   if (queue.currentIndex !== oldIndex) {
     void loadCurrentTrack();
+  } else {
+    renderPlaybackState();
   }
 });
 
@@ -741,6 +941,28 @@ app.addEventListener('click', (event) => {
     navigatePlayback('next');
   } else if (button.dataset.action === 'previous-track' && playback) {
     navigatePlayback('previous');
+  } else if (button.dataset.action === 'toggle-repeat' && playback) {
+    updatePlayback((queue) => setRepeatMode(queue, !queue.repeat));
+  } else if (button.dataset.action === 'toggle-shuffle' && playback) {
+    const previousQueue = playback.queue;
+    const queue = setShuffleMode(previousQueue, !previousQueue.shuffle);
+    playback = { ...playback, queue };
+    if (
+      queue.currentIndex !== previousQueue.currentIndex &&
+      (previousQueue.status === 'playing' || previousQueue.status === 'loading')
+    ) {
+      void loadCurrentTrack();
+    } else {
+      renderPlaybackState();
+    }
+  } else if (button.dataset.action === 'close-visualizer') {
+    visualizerOverlayOpen = false;
+    stopVisualizerFrames();
+    render();
+  } else if (button.dataset.action === 'toggle-visualizer-overlay' && visualizerMode !== 'off') {
+    visualizerOverlayOpen = !visualizerOverlayOpen;
+    stopVisualizerFrames();
+    render();
   } else if (button.dataset.action === 'stop-playback' && playback) {
     stopPlayback();
   } else if (button.dataset.action === 'expand-player' && playback) {
@@ -774,6 +996,26 @@ app.addEventListener('input', (event) => {
   const queue = setPlaybackVolume(playback.queue, Number(event.target.value));
   playback = { ...playback, queue };
   audio.volume = queue.volume;
+  saveVolume(queue.volume);
+});
+
+app.addEventListener('change', (event) => {
+  if (
+    !(event.target instanceof HTMLSelectElement) ||
+    event.target.dataset.action !== 'visualizer'
+  ) {
+    return;
+  }
+  if (event.target.value === 'off' || event.target.value === 'wave' || event.target.value === 'bars') {
+    visualizerMode = event.target.value;
+    if (visualizerMode === 'off') {
+      visualizerOverlayOpen = false;
+    } else {
+      setupVisualizer();
+    }
+    stopVisualizerFrames();
+    render();
+  }
 });
 
 render();

@@ -86,7 +86,7 @@ Port 5173 is forwarded to the host. Use the forwarded-port notification in VS Co
 
 ## MVP scope
 
-The client connects directly from the browser to one Subsonic-compatible server over HTTPS. It remembers only the server URL; login credentials are kept in memory and must be entered again after a reload. Users can select a music folder, browse its albums and their permitted playlists, and play a collection with standard transport and volume controls. Playlist editing, metadata management, server administration, and a backend proxy are out of scope.
+The client connects directly from the browser to one Subsonic-compatible server over HTTPS. It remembers the server URL and selected volume; login credentials are kept in memory and must be entered again after a reload. Users can select a music folder, browse its albums and their permitted playlists, and play a collection with repeat, shuffle, transport, volume, and optional visualizer controls. Playlist editing, metadata management, server administration, and a backend proxy are out of scope.
 
 ## Using the responsive player
 
@@ -94,6 +94,10 @@ After signing in, Home provides direct choices for Albums and Playlists. When th
 
 Starting an album or playlist opens the expanded player. Use **Minimize** to keep playback controls in a compact dock while returning to Home or browsing a library. Playback and its queue continue when the selected music folder changes. The expanded player keeps its controls at the bottom in portrait layouts and arranges them across a vertically centered control area in landscape layouts.
 
+Use **Repeat** and **Shuffle** independently to control collection playback. Repeat can play the active playback order from the beginning after the final track; shuffle randomizes every track while keeping the playback cursor at the same queue position, so the track at that position may change. Turn shuffle off to restore the server collection order without moving the cursor.
+
+Use the **Visualizer style** selector in the expanded player to choose Off, Wave, or Bars; the selection also controls the visualization shown in the mini player. Use **Show overlay** to independently open the large expanded-player visualization, and close or hide it without changing the selected style. Visualization is optional and depends on browser audio-analysis support and CORS access to the remote audio stream. It does not change playback if unavailable.
+
 ## Browser compatibility validation
 
-The configured Navidrome server reports version 0.64.0 and Subsonic API version 1.16.1. Browser requests from the local development app reached the REST and stream endpoints cross-origin. An authenticated smoke test confirmed first-visit setup, returning login, automatic selection of the server's only music folder, album browsing, and account-wide playlist loading. A playable album started successfully; pause/resume, next, previous, volume, and stop all worked. The test playlist contained no playable tracks, and playback correctly did not start for it. After login, browser storage contained only the server URL. No credentials were recorded.
+The configured Navidrome server reports version 0.64.0 and Subsonic API version 1.16.1. Browser requests from the local development app reached the REST and stream endpoints cross-origin. An authenticated smoke test confirmed first-visit setup, returning login, automatic selection of the server's only music folder, album browsing, and account-wide playlist loading. A playable album started successfully; pause/resume, next, previous, volume, and stop all worked. The test playlist contained no playable tracks, and playback correctly did not start for it. After login, browser storage contains the server URL and, after a user adjustment, the selected volume. Volume defaults to 0.8 without a saved preference. No credentials or visualizer state are recorded.

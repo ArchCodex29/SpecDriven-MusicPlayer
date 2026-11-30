@@ -5,7 +5,9 @@ import {
   nextTrack,
   previousTrack,
   setPlaybackStatus,
-  setPlaybackVolume
+  setPlaybackVolume,
+  setRepeatMode,
+  setShuffleMode
 } from './playback-state';
 import type { Track } from './subsonic';
 
@@ -70,5 +72,49 @@ describe('playback queue', () => {
 
     expect(setPlaybackVolume(queue, 0.35).volume).toBe(0.35);
     expect(() => setPlaybackVolume(queue, 1.1)).toThrow(RangeError);
+  });
+
+  it('supports repeat independently of shuffle', () => {
+    const queue = createPlaybackQueue(tracks);
+    if (!queue) {
+      throw new Error('Expected a non-empty queue.');
+    }
+    const repeated = setRepeatMode(queue, true);
+    const shuffled = setShuffleMode(repeated, true, () => 0);
+    expect(shuffled.repeat).toBe(true);
+    expect(shuffled.playbackOrder).toEqual([1, 2, 0]);
+    expect(shuffled.currentIndex).toBe(1);
+
+    const finalTrack = { ...shuffled, currentIndex: shuffled.playbackOrder[2] };
+    expect(advanceAfterTrackEnd(finalTrack).currentIndex).toBe(finalTrack.playbackOrder[0]);
+  });
+
+  it('keeps the playback position fixed while shuffling and restoring original order', () => {
+    const queue = createPlaybackQueue(tracks);
+    if (!queue) {
+      throw new Error('Expected a non-empty queue.');
+    }
+    const activeQueue = nextTrack(nextTrack(queue));
+    const shuffled = setShuffleMode(activeQueue, true, () => 0);
+    expect(shuffled.tracks).toEqual(tracks);
+    expect(shuffled.currentIndex).not.toBe(activeQueue.currentIndex);
+    expect(shuffled.playbackOrder.indexOf(shuffled.currentIndex)).toBe(
+      activeQueue.playbackOrder.indexOf(activeQueue.currentIndex)
+    );
+    expect(shuffled.playbackOrder).toEqual([1, 2, 0]);
+    expect(shuffled.playbackOrder).toHaveLength(tracks.length);
+
+    const restored = setShuffleMode(shuffled, false);
+    expect(restored.currentIndex).toBe(activeQueue.currentIndex);
+    expect(restored.playbackOrder).toEqual([0, 1, 2]);
+    expect(restored.playbackOrder.indexOf(restored.currentIndex)).toBe(
+      shuffled.playbackOrder.indexOf(shuffled.currentIndex)
+    );
+  });
+
+  it('ends only at the final track when repeat is off', () => {
+    const queue = setRepeatMode(createPlaybackQueue(tracks)!, false);
+    const finalTrack = { ...queue, currentIndex: 2 };
+    expect(advanceAfterTrackEnd(finalTrack).status).toBe('ended');
   });
 });

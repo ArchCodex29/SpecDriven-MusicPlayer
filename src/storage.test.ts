@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { normalizeServerUrl, saveServerUrl, SERVER_URL_STORAGE_KEY } from './storage';
+import {
+  loadVolume,
+  normalizeServerUrl,
+  saveServerUrl,
+  saveVolume,
+  SERVER_URL_STORAGE_KEY,
+  VOLUME_STORAGE_KEY
+} from './storage';
 import { createAuthParams, SubsonicClient } from './subsonic';
 
 function createStorage() {
@@ -39,5 +46,26 @@ describe('server URL storage', () => {
     expect(() => normalizeServerUrl('http://music.example')).toThrow('HTTPS');
     expect(() => normalizeServerUrl('https://user:pass@music.example')).toThrow('HTTPS');
     expect(() => normalizeServerUrl('not a URL')).toThrow('valid HTTPS');
+  });
+});
+
+describe('volume storage', () => {
+  it('loads valid volumes and defaults for missing or invalid values', () => {
+    const storage = createStorage();
+    expect(loadVolume(storage)).toBe(0.8);
+
+    saveVolume(0.35, storage);
+    expect(loadVolume(storage)).toBe(0.35);
+    expect([...storage.values.entries()].some(([key]) => key === VOLUME_STORAGE_KEY)).toBe(true);
+
+    storage.setItem(VOLUME_STORAGE_KEY, '1.5');
+    expect(loadVolume(storage)).toBe(0.8);
+    storage.setItem(VOLUME_STORAGE_KEY, 'not-a-number');
+    expect(loadVolume(storage)).toBe(0.8);
+  });
+
+  it('rejects out-of-range volume values', () => {
+    expect(() => saveVolume(-0.1, createStorage())).toThrow(RangeError);
+    expect(() => saveVolume(1.1, createStorage())).toThrow(RangeError);
   });
 });
